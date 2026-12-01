@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/klausklausen/external-dns-webhook-ipv64/internal/ipv64"
 	log "github.com/sirupsen/logrus"
@@ -18,6 +20,15 @@ type IPv64Provider struct {
 	domainFilter             endpoint.DomainFilter
 	dryRun                   bool
 	allowedCreateRecordTypes map[string]bool
+
+	// Cache of the last successful get_domains result. The IPv64 API is heavily
+	// rate limited (free accounts: 1 request / 3 min), so external-dns must
+	// never block on a live API call when a cached result is available.
+	mu         sync.Mutex
+	cache      []ipv64.Domain
+	cachedAt   time.Time
+	cacheTTL   time.Duration
+	refreshing bool
 }
 
 // NewIPv64Provider creates a new IPv64Provider
@@ -35,14 +46,77 @@ func NewIPv64Provider(client *ipv64.Client, domainFilter endpoint.DomainFilter, 
 		domainFilter:             domainFilter,
 		dryRun:                   dryRun,
 		allowedCreateRecordTypes: typeSet,
+		cacheTTL:                 ipv64.RequestInterval(),
 	}, nil
+}
+
+// getDomains returns cached domains (refreshing in the background when stale)
+// or, with an empty cache, fetches them synchronously bound to ctx.
+func (p *IPv64Provider) getDomains(ctx context.Context) ([]ipv64.Domain, error) {
+	p.mu.Lock()
+	if p.cache != nil {
+		domains := p.cache
+		if time.Since(p.cachedAt) >= p.cacheTTL && !p.refreshing {
+			p.refreshing = true
+			go p.refresh()
+		}
+		p.mu.Unlock()
+		return domains, nil
+	}
+	p.mu.Unlock()
+
+	domains, err := p.client.GetDomains(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p.storeCache(domains)
+	return domains, nil
+}
+
+func (p *IPv64Provider) refresh() {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	domains, err := p.client.GetDomains(ctx)
+	if err != nil {
+		log.Warnf("Background refresh of domains failed, keeping cached data: %v", err)
+		p.mu.Lock()
+		p.refreshing = false
+		p.mu.Unlock()
+		return
+	}
+	p.storeCache(domains)
+}
+
+func (p *IPv64Provider) storeCache(domains []ipv64.Domain) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if domains == nil {
+		domains = []ipv64.Domain{}
+	}
+	p.cache = domains
+	p.cachedAt = time.Now()
+	p.refreshing = false
+}
+
+// WarmCache fetches the domains once so the first Records call is served from cache.
+func (p *IPv64Provider) WarmCache(ctx context.Context) {
+	if _, err := p.getDomains(ctx); err != nil {
+		log.Warnf("Failed to warm domain cache: %v", err)
+	}
+}
+
+// invalidate marks the cache stale after a write so the next Records triggers a refresh.
+func (p *IPv64Provider) invalidate() {
+	p.mu.Lock()
+	p.cachedAt = time.Time{}
+	p.mu.Unlock()
 }
 
 // Records returns the list of records in all managed domains
 func (p *IPv64Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 	log.Debug("Fetching DNS records from ipv64")
 
-	domains, err := p.client.GetDomains()
+	domains, err := p.getDomains(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get domains: %w", err)
 	}
@@ -83,6 +157,8 @@ func (p *IPv64Provider) ApplyChanges(ctx context.Context, changes *plan.Changes)
 		log.Infof("Delete: %d records", len(changes.Delete))
 		return nil
 	}
+
+	defer p.invalidate()
 
 	// Process deletions
 	for _, ep := range changes.Delete {

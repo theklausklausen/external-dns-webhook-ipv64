@@ -24,6 +24,9 @@ const (
 	requestBurst               = 1
 )
 
+// RequestInterval returns the minimum spacing between API requests.
+func RequestInterval() time.Duration { return requestInterval() }
+
 func requestInterval() time.Duration {
 	freeAccount, err := strconv.ParseBool(os.Getenv("FREE_ACCOUNT"))
 	if err != nil {
@@ -83,10 +86,10 @@ func isSuccessStatus(status string) bool {
 }
 
 // doRequest performs an HTTP request with Bearer token authentication
-func (c *Client) doRequest(method, apiCall string, params url.Values) ([]byte, error) {
+func (c *Client) doRequest(ctx context.Context, method, apiCall string, params url.Values) ([]byte, error) {
 	requestStarted := time.Now()
 
-	if err := c.limiter.Wait(context.Background()); err != nil {
+	if err := c.limiter.Wait(ctx); err != nil {
 		return nil, fmt.Errorf("rate limit wait failed: %w", err)
 	}
 
@@ -111,7 +114,7 @@ func (c *Client) doRequest(method, apiCall string, params url.Values) ([]byte, e
 
 	log.Debugf("IPv64 request: method=%s url=%s apiCall=%s params=%q", method, reqURL, apiCall, params.Encode())
 
-	req, err := http.NewRequest(method, reqURL, body)
+	req, err := http.NewRequestWithContext(ctx, method, reqURL, body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -144,7 +147,7 @@ func (c *Client) doRequest(method, apiCall string, params url.Values) ([]byte, e
 
 // GetAccountInfo retrieves account information
 func (c *Client) GetAccountInfo() (*AccountInfo, error) {
-	data, err := c.doRequest(http.MethodGet, "get_account_info", nil)
+	data, err := c.doRequest(context.Background(), http.MethodGet, "get_account_info", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -162,8 +165,8 @@ func (c *Client) GetAccountInfo() (*AccountInfo, error) {
 }
 
 // GetDomains retrieves all domains and their DNS records
-func (c *Client) GetDomains() ([]Domain, error) {
-	data, err := c.doRequest(http.MethodGet, "get_domains", nil)
+func (c *Client) GetDomains(ctx context.Context) ([]Domain, error) {
+	data, err := c.doRequest(ctx, http.MethodGet, "get_domains", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +214,7 @@ func (c *Client) AddDomain(domain string) error {
 	params := url.Values{}
 	params.Set("add_domain", domain)
 
-	data, err := c.doRequest(http.MethodPost, "", params)
+	data, err := c.doRequest(context.Background(), http.MethodPost, "", params)
 	if err != nil {
 		return fmt.Errorf("failed to add domain: %w", err)
 	}
@@ -234,7 +237,7 @@ func (c *Client) DeleteDomain(domain string) error {
 	params := url.Values{}
 	params.Set("del_domain", domain)
 
-	data, err := c.doRequest(http.MethodDelete, "", params)
+	data, err := c.doRequest(context.Background(), http.MethodDelete, "", params)
 	if err != nil {
 		return fmt.Errorf("failed to delete domain: %w", err)
 	}
@@ -260,7 +263,7 @@ func (c *Client) AddRecord(domain, praefix, recordType, content string) error {
 	params.Set("type", recordType)
 	params.Set("content", content)
 
-	data, err := c.doRequest(http.MethodPost, "", params)
+	data, err := c.doRequest(context.Background(), http.MethodPost, "", params)
 	if err != nil {
 		return fmt.Errorf("failed to add record: %w", err)
 	}
@@ -286,7 +289,7 @@ func (c *Client) DeleteRecord(domain, praefix, recordType, content string) error
 	params.Set("type", recordType)
 	params.Set("content", content)
 
-	data, err := c.doRequest(http.MethodDelete, "", params)
+	data, err := c.doRequest(context.Background(), http.MethodDelete, "", params)
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
 	}
@@ -309,7 +312,7 @@ func (c *Client) DeleteRecordByID(recordID int) error {
 	params := url.Values{}
 	params.Set("del_record", fmt.Sprintf("%d", recordID))
 
-	data, err := c.doRequest(http.MethodDelete, "", params)
+	data, err := c.doRequest(context.Background(), http.MethodDelete, "", params)
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
 	}

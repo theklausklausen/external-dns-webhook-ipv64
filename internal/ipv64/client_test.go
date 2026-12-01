@@ -1,6 +1,7 @@
 package ipv64
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -21,13 +22,13 @@ func TestGetDomainsDecodesSubdomainsResponse(t *testing.T) {
 	defer server.Close()
 
 	client := NewClientWithURL(server.URL, "test-key")
-	domains, err := client.GetDomains()
+	domains, err := client.GetDomains(context.Background())
 	if err != nil {
-		t.Fatalf("GetDomains() returned an error: %v", err)
+		t.Fatalf("GetDomains(context.Background()) returned an error: %v", err)
 	}
 
 	if len(domains) != 1 {
-		t.Fatalf("GetDomains() returned %d domains, want 1", len(domains))
+		t.Fatalf("GetDomains(context.Background()) returned %d domains, want 1", len(domains))
 	}
 	if domains[0].Domain != "example.com" {
 		t.Errorf("domain name = %q, want %q", domains[0].Domain, "example.com")

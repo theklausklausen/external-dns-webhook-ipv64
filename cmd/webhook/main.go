@@ -67,15 +67,6 @@ func main() {
 	}
 	log.Info("Successfully connected to IPv64 API")
 
-	// Get account info
-	accountInfo, err := client.GetAccountInfo()
-	if err != nil {
-		log.Warnf("Failed to get account info: %v", err)
-	} else {
-		log.Infof("Account: %s (Class: %s, API Limit: %d, API Calls: %d)",
-			accountInfo.Email, accountInfo.AccountClass, accountInfo.APILimit, accountInfo.APICalls)
-	}
-
 	// Create domain filter
 	filter := createDomainFilter(*domainFilter)
 	if len(filter.Filters) > 0 {
@@ -95,6 +86,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to create provider: %v", err)
 	}
+
+	// Warm the domain cache in the background (uses the first rate-limit token)
+	go provider.WarmCache(context.Background())
 
 	// Create webhook server
 	server := webhook.NewServer(provider, *webhookAddr)
